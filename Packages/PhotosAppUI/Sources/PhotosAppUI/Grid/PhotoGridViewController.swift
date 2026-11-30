@@ -76,7 +76,7 @@ final class PhotoGridViewController: UIViewController {
     private var version = -1
     private(set) var columns: Int
 
-    private var collectionView: UICollectionView!
+    private var collectionView: PhotoGridCollectionView!
     private var gridLayout: PhotoGridLayout { collectionView.collectionViewLayout as! PhotoGridLayout }
     private let scrubber = ScrubberView()
     private var lastReport: (range: ClosedRange<Date>?, interacting: Bool, atBottom: Bool)?
@@ -139,7 +139,12 @@ final class PhotoGridViewController: UIViewController {
         view.backgroundColor = .systemBackground
         view.clipsToBounds = true
 
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: PhotoGridLayout(columns: columns))
+        collectionView = PhotoGridCollectionView(frame: view.bounds, collectionViewLayout: PhotoGridLayout(columns: columns))
+        // Newest photos are at the bottom: "to the top" from outside the grid goes there.
+        collectionView.newestOffset = { [weak self] in
+            guard let self, !self.opensAtTop else { return nil }
+            return self.bottomOffset
+        }
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .systemBackground
         collectionView.showsVerticalScrollIndicator = false
@@ -368,9 +373,13 @@ final class PhotoGridViewController: UIViewController {
     }
 
     private func scrollToBottom() {
+        collectionView.setContentOffset(bottomOffset, animated: false)
+    }
+
+    /// Where the newest photos are fully in view.
+    private var bottomOffset: CGPoint {
         let insets = collectionView.adjustedContentInset
-        let maxOffset = max(-insets.top, collectionView.contentSize.height - collectionView.bounds.height + insets.bottom)
-        collectionView.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: false)
+        return CGPoint(x: 0, y: max(-insets.top, collectionView.contentSize.height - collectionView.bounds.height + insets.bottom))
     }
 
     private struct Anchor {
@@ -832,6 +841,20 @@ extension PhotoGridViewController: UICollectionViewDataSource, UICollectionViewD
         reportScroll()
     }
 
+    /// After an animated jump (tapping the selected tab or the status bar).
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        loadVisibleTilesIfIdle()
+        reportScroll()
+    }
+
+    /// Tapping the status bar: in a grid whose newest photos are at the bottom, it goes to them
+    /// (like tapping the selected tab), not to the oldest.
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        guard !opensAtTop, !items.isEmpty else { return true }
+        collectionView.setContentOffset(bottomOffset, animated: true)
+        return false
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         reportScroll(userScrolled: scrollView.isDragging)
         guard scrollView.isDragging || scrollView.isDecelerating || scrubber.isDragging else { return }
@@ -996,5 +1019,22 @@ extension PhotoGridViewController: UIGestureRecognizerDelegate {
         weak var owner: PhotoGridViewController?
         init(_ owner: PhotoGridViewController) { self.owner = owner }
         @objc func tick(_ link: CADisplayLink) { owner?.autoScrollTick(duration: link.targetTimestamp - link.timestamp) }
+    }
+}
+
+/// The grid's collection view. Tapping the selected tab makes SwiftUI scroll the tab's content
+/// to the top with an animated `setContentOffset`; in a grid whose newest photos are at the
+/// bottom (the Library, albums) that landed on the oldest photo. Such a jump goes to
+/// `newestOffset` instead. The grid's own jumps are never animated, so they're left alone.
+final class PhotoGridCollectionView: UICollectionView {
+    /// Where "the top" goes instead; nil keeps the top (Search's results, best first).
+    var newestOffset: (() -> CGPoint?)?
+
+    override func setContentOffset(_ contentOffset: CGPoint, animated: Bool) {
+        if animated, contentOffset.y <= 1, let newest = newestOffset?() {
+            super.setContentOffset(newest, animated: true)
+            return
+        }
+        super.setContentOffset(contentOffset, animated: animated)
     }
 }

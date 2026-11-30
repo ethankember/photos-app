@@ -520,8 +520,8 @@ final class ViewerPageCell: UICollectionViewCell {
 
     /// Creates the player inside the zoom container (so it zooms like a photo) and loads
     /// the phone's copy, or streams the Cloud original.
-    /// `byUser`: started with the play button (with sound); otherwise it started by itself
-    /// and stays muted until the user turns the sound on.
+    /// `byUser`: started with the play button (with sound); otherwise it started by itself,
+    /// with sound unless the user muted a video earlier in this viewing.
     func startVideo(autoPlay: Bool, byUser: Bool = false) {
         guard let item, item.isVideo, let media else { return }
         if video == nil {

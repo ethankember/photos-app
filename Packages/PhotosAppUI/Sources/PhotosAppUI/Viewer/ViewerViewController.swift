@@ -77,8 +77,10 @@ final class ViewerViewController: UIViewController {
     /// the visible cells, so settling on the next page wouldn't stop it, and its video (with
     /// sound) played on unseen until the cell was reused.
     private weak var settledPage: ViewerPageCell?
-    /// The video controls' widest (landscape): the capsule inside is 32 pt narrower.
-    private static let videoControlsMaxWidth: CGFloat = 560
+    /// The video controls' sides: clear of the Dynamic Island (or notch) in landscape, on its
+    /// side only (`updateVideoControlsInsets`).
+    private var videoControlsLeft: NSLayoutConstraint!
+    private var videoControlsRight: NSLayoutConstraint!
     private let pageAnimator = ScrollAnimator()
     /// Release-to-nearest-page snap (1.8× quicker than UIKit's ~0.3 s scroll animation).
     private let snapDuration: CFTimeInterval = 0.17
@@ -142,8 +144,8 @@ final class ViewerViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // Each time the viewer opens, videos that start by themselves start muted again.
-        VideoPlayback.soundOn = false
+        // Each time the viewer opens, videos that start by themselves have sound again.
+        VideoPlayback.soundOn = true
         view.backgroundColor = .clear
         backgroundView.frame = view.bounds
         backgroundView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -172,9 +174,9 @@ final class ViewerViewController: UIViewController {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
-        // As wide as the safe area, up to the controls' widest.
-        let controlsFillWidth = videoControls.widthAnchor.constraint(equalTo: view.safeAreaLayoutGuide.widthAnchor)
-        controlsFillWidth.priority = .defaultHigh
+        // Left and right, not leading and trailing: the island's side is physical.
+        videoControlsLeft = videoControls.leftAnchor.constraint(equalTo: view.leftAnchor)
+        videoControlsRight = videoControls.rightAnchor.constraint(equalTo: view.rightAnchor)
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 2),
             topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -185,13 +187,8 @@ final class ViewerViewController: UIViewController {
             filmstrip.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             filmstrip.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             filmstrip.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -14),
-            // Inside the safe area and centred in it: edge to edge, landscape put ▶︎ under the
-            // Dynamic Island. No wider than a comfortable bar either (portrait is narrower anyway).
-            videoControls.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor),
-            videoControls.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor),
-            videoControls.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
-            videoControls.widthAnchor.constraint(lessThanOrEqualToConstant: Self.videoControlsMaxWidth),
-            controlsFillWidth,
+            videoControlsLeft,
+            videoControlsRight,
             // Above the filmstrip, which stays visible for videos.
             videoControls.bottomAnchor.constraint(equalTo: filmstrip.topAnchor, constant: -10),
             videoControls.heightAnchor.constraint(equalToConstant: 76),
@@ -266,6 +263,30 @@ final class ViewerViewController: UIViewController {
         }
     }
 
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        updateVideoControlsInsets()
+    }
+
+    /// The video controls run the width of the screen less the Dynamic Island (or notch) and
+    /// the capsule's own 16 pt margins. In landscape iOS insets both sides for the island, but
+    /// it's only on one (the top of the iPhone), so only that side is kept clear: the whole safe
+    /// area made the bar short, edge to edge put ▶︎ under the island.
+    private func updateVideoControlsInsets() {
+        guard let videoControlsLeft, let videoControlsRight else { return }
+        let safe = view.safeAreaInsets
+        var left = safe.left, right = safe.right
+        if left > 0, abs(left - right) < 1, let orientation = view.window?.windowScene?.effectiveGeometry.interfaceOrientation {
+            switch orientation {
+            case .landscapeRight: right = 0 // the top of the iPhone is on the left
+            case .landscapeLeft: left = 0 // ... on the right
+            default: break
+            }
+        }
+        if videoControlsLeft.constant != left { videoControlsLeft.constant = left }
+        if videoControlsRight.constant != -right { videoControlsRight.constant = -right }
+    }
+
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         let index = currentIndex
@@ -276,10 +297,14 @@ final class ViewerViewController: UIViewController {
         let pager = collectionView.collectionViewLayout as? PagerLayout
         pager?.pinnedPage = index
         coordinator.animate { _ in
+            // From one landscape side to the other the safe area doesn't change, but the
+            // Dynamic Island's side does.
+            self.updateVideoControlsInsets()
             self.view.setNeedsLayout()
             self.view.layoutIfNeeded()
             self.collectionView.contentOffset = CGPoint(x: CGFloat(index) * self.collectionView.bounds.width, y: 0)
         } completion: { _ in
+            self.updateVideoControlsInsets()
             pager?.pinnedPage = nil
             self.collectionView.contentOffset = CGPoint(x: CGFloat(self.currentIndex) * self.collectionView.bounds.width, y: 0)
         }

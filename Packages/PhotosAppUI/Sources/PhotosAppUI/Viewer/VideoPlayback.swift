@@ -22,9 +22,9 @@ final class VideoPlayback {
         }
     }
 
-    /// Sound for videos that start by themselves, for as long as the viewer is open: off at
-    /// first (they play muted, as the system viewer does), on once the user unmutes one.
-    static var soundOn = false
+    /// Sound for videos that start by themselves, for as long as the viewer is open: on at
+    /// first, off once the user mutes one (until they unmute one, or the viewer opens again).
+    static var soundOn = true
     var loops = UserDefaults.standard.bool(forKey: PhotosSettings.loopVideos)
     /// Called on play/pause, progress and readiness changes (for the controls).
     var onChange: (() -> Void)?

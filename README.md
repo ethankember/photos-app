@@ -64,7 +64,7 @@ Photos and personal details are blurred.
 **Viewer**
 - Zoom transition, paging, pinch and double-tap zoom, swipe down to close, inline info panel with map.
 - Full-resolution HDR originals on demand.
-- Video player with a scrubber and zoom. With Auto-Play Motion on, videos start muted; tap the speaker to turn the sound on for the rest of that viewing.
+- Video player with a scrubber and zoom. With Auto-Play Motion on, videos start with sound; tap the speaker to mute them for the rest of that viewing.
 - Live Photos (press and hold), with LIVE / Off.
 - Long-press subject lift, Live Text and Look Up.
 - On a TV: turn on Screen Mirroring or AirPlay with the iPhone's own controls and the TV shows the current photo or video full screen, without the app's buttons.
