@@ -77,6 +77,8 @@ final class ViewerViewController: UIViewController {
     /// the visible cells, so settling on the next page wouldn't stop it, and its video (with
     /// sound) played on unseen until the cell was reused.
     private weak var settledPage: ViewerPageCell?
+    /// The video controls' widest (landscape): the capsule inside is 32 pt narrower.
+    private static let videoControlsMaxWidth: CGFloat = 560
     private let pageAnimator = ScrollAnimator()
     /// Release-to-nearest-page snap (1.8× quicker than UIKit's ~0.3 s scroll animation).
     private let snapDuration: CFTimeInterval = 0.17
@@ -170,6 +172,9 @@ final class ViewerViewController: UIViewController {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
+        // As wide as the safe area, up to the controls' widest.
+        let controlsFillWidth = videoControls.widthAnchor.constraint(equalTo: view.safeAreaLayoutGuide.widthAnchor)
+        controlsFillWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 2),
             topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -180,8 +185,13 @@ final class ViewerViewController: UIViewController {
             filmstrip.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             filmstrip.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             filmstrip.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -14),
-            videoControls.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            videoControls.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            // Inside the safe area and centred in it: edge to edge, landscape put ▶︎ under the
+            // Dynamic Island. No wider than a comfortable bar either (portrait is narrower anyway).
+            videoControls.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor),
+            videoControls.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor),
+            videoControls.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            videoControls.widthAnchor.constraint(lessThanOrEqualToConstant: Self.videoControlsMaxWidth),
+            controlsFillWidth,
             // Above the filmstrip, which stays visible for videos.
             videoControls.bottomAnchor.constraint(equalTo: filmstrip.topAnchor, constant: -10),
             videoControls.heightAnchor.constraint(equalToConstant: 76),
