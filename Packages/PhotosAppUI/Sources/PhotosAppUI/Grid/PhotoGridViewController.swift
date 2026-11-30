@@ -35,7 +35,7 @@ final class PhotoGridViewController: UIViewController {
     /// user is touching or moving the grid, whether it's at the newest photos, and
     /// whether the user scrolled (which morphs the bottom bar).
     var onScrollInfo: ((_ range: ClosedRange<Date>?, _ interacting: Bool, _ atBottom: Bool, _ userScrolled: Bool) -> Void)?
-    /// Space under the overlaid header and above the floating bar.
+    /// Space under the overlaid header and above the tab bar (or select footer).
     var contentInsets = UIEdgeInsets.zero {
         didSet { if contentInsets != oldValue { applyInsets() } }
     }
@@ -178,6 +178,26 @@ final class PhotoGridViewController: UIViewController {
         applyInsets()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        registerWithTabBar()
+    }
+
+    /// iOS 26's tab bar shrinks while the tab's main scroll view scrolls (and fades its
+    /// edge over it). SwiftUI only finds its own scroll views, so the grid registers itself
+    /// with the screen the tab bar watches: the tab's root, or the top of its navigation stack.
+    private func registerWithTabBar() {
+        guard #available(iOS 26.0, *) else { return }
+        var controller = parent
+        while let current = controller {
+            if current.parent is UITabBarController || current.parent is UINavigationController {
+                current.setContentScrollView(collectionView, for: .bottom)
+                return
+            }
+            controller = current.parent
+        }
+    }
+
     private var scrubberTop: NSLayoutConstraint?
     private var scrubberBottom: NSLayoutConstraint?
 
@@ -195,6 +215,7 @@ final class PhotoGridViewController: UIViewController {
     /// shrinks from its tile into the carousel.
     /// `-ShareScreenSelfTest`: opens the share screen on the newest photo and video.
     private var didRunShareSelfTest = false
+    fileprivate static var didRunSpatialSelfTest = false
     private func runShareSelfTestIfNeeded() {
         guard ScreenCapture.isEnabled, !didRunShareSelfTest, !items.isEmpty, view.window != nil else { return }
         didRunShareSelfTest = true
@@ -252,6 +273,7 @@ final class PhotoGridViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         runShareSelfTestIfNeeded()
+        runSpatialSelfTestIfNeeded()
         if !didInitialScroll, !items.isEmpty, collectionView.bounds.height > 0, collectionView.bounds.width > 0 {
             // Items given before the view existed (the cached Library at launch): the grid
             // must lay itself out first, or its height is still 0 and "the bottom" is the top.
@@ -730,7 +752,7 @@ extension PhotoGridViewController: UICollectionViewDataSource, UICollectionViewD
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
-        guard indexPath.item < items.count, !isZooming, presentedViewController == nil else { return }
+        guard indexPath.item < items.count, !isZooming, let presenter = presenterForViewer() else { return }
         if isSelecting {
             let id = items[indexPath.item].id
             let selected = !isSelected(id)
@@ -748,7 +770,50 @@ extension PhotoGridViewController: UICollectionViewDataSource, UICollectionViewD
             return self.placeholders.image(for: item)
         }
         guard let viewer = makeViewer?(items, indexPath.item, self, placeholderFor) else { return }
-        present(viewer, animated: true)
+        // The keyboard goes away (Search's field), then the photo opens on top.
+        view.window?.endEditing(true)
+        presenter.present(viewer, animated: true)
+        if SpatialSelfTest.isEnabled, let viewer = viewer as? ViewerViewController {
+            Task { await SpatialSelfTest.run(viewer: viewer) }
+        }
+    }
+
+    /// `-SpatialSelfTest`: opens the newest photo in the viewer.
+    private func runSpatialSelfTestIfNeeded() {
+        guard SpatialSelfTest.isEnabled, !Self.didRunSpatialSelfTest, !items.isEmpty, view.window != nil else { return }
+        Self.didRunSpatialSelfTest = true
+        ScreenCapture.reset()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self else { return }
+            // An older Cloud photo (its full preview is sure to exist), scrolled into view first.
+            let older = self.items.prefix(max(self.items.count - 300, 0))
+            var portrait: Int?
+            if SpatialSelfTest.isPortraitTest {
+                let ids = SpatialSelfTest.portraitLocalIDs()
+                portrait = ids.lazy.compactMap { id in self.items.lastIndex(where: { $0.localID == id }) }.first
+                if portrait == nil { SpatialSelfTest.say("no Portrait photo on this iPhone (\(ids.count) found in the library)"); return SpatialSelfTest.say("done") }
+            }
+            guard self.presentedViewController == nil,
+                  let index = portrait ?? older.lastIndex(where: { !$0.isVideo && !$0.isScreenshot && $0.hasCamera && $0.isRemote && $0.localID == nil })
+                    ?? self.items.lastIndex(where: { !$0.isVideo }) else { return }
+            let path = IndexPath(item: index, section: 0)
+            self.collectionView.scrollToItem(at: path, at: .centeredVertically, animated: false)
+            self.collectionView.layoutIfNeeded()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                SpatialSelfTest.say("opening item \(index + 1) of \(self.items.count)")
+                self.collectionView(self.collectionView, didSelectItemAt: path)
+            }
+        }
+    }
+
+    /// Who opens a photo: this grid, or, while a search field is active (it shows the
+    /// system's search interface on top), that interface. Nil while something else is
+    /// already open, so a quick second tap doesn't open the viewer twice.
+    private func presenterForViewer() -> UIViewController? {
+        guard var top = presentedViewController else { return self }
+        while let next = top.presentedViewController { top = next }
+        guard top is UISearchController, !top.isBeingDismissed else { return nil }
+        return top
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {

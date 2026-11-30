@@ -55,7 +55,14 @@ final class ViewerViewController: UIViewController {
         }
     }
     private let liveBadge = LiveBadgeButton()
-    private let airPlayButton = AirPlayButton()
+    private let portraitBadge = PortraitBadgeButton()
+    /// The badges at the top left (Portrait, Live), side by side when a photo has both.
+    private let badgeRow = UIStackView()
+    private let spatialBadge = SpatialSceneBadge()
+    /// Spatial scenes are on: each photo paged to is shown with depth until it's turned off.
+    private var spatialOn = false
+    private var spatialTask: Task<Void, Never>?
+    private var spatialItemID: String?
     private let airPlayPhotos = AirPlayPhotoPresenter()
     private lazy var filmstrip = FilmstripView(pipeline: session.pipeline, placeholder: placeholder)
     private let banner = UndoBanner()
@@ -129,6 +136,8 @@ final class ViewerViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // Each time the viewer opens, videos that start by themselves start muted again.
+        VideoPlayback.soundOn = false
         view.backgroundColor = .clear
         backgroundView.frame = view.bounds
         backgroundView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -153,7 +162,7 @@ final class ViewerViewController: UIViewController {
         view.addSubview(collectionView)
 
         videoControls.alpha = 0
-        for subview in [topBar, filmstrip, videoControls, bottomBar, banner, liveBadge, airPlayButton] as [UIView] {
+        for subview in [topBar, filmstrip, videoControls, bottomBar, banner, badgeRow, spatialBadge] as [UIView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
@@ -172,18 +181,24 @@ final class ViewerViewController: UIViewController {
             // Above the filmstrip, which stays visible for videos.
             videoControls.bottomAnchor.constraint(equalTo: filmstrip.topAnchor, constant: -10),
             videoControls.heightAnchor.constraint(equalToConstant: 76),
-            liveBadge.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            liveBadge.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 12),
-            liveBadge.heightAnchor.constraint(equalToConstant: 30),
-            airPlayButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            airPlayButton.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 10),
-            airPlayButton.widthAnchor.constraint(equalToConstant: Glass.controlHeight),
-            airPlayButton.heightAnchor.constraint(equalToConstant: Glass.controlHeight),
+            badgeRow.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            badgeRow.centerYAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 28),
             banner.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             banner.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             banner.bottomAnchor.constraint(equalTo: filmstrip.topAnchor, constant: -12),
         ])
 
+        badgeRow.axis = .horizontal
+        badgeRow.spacing = 8
+        badgeRow.alignment = .center
+        badgeRow.addArrangedSubview(portraitBadge)
+        badgeRow.addArrangedSubview(liveBadge)
+        portraitBadge.onChange = { [weak self] off in self?.currentPage?.setPortraitOff(off) }
+        // Under the ··· button, level with the badges on the left.
+        spatialBadge.trailingAnchor.constraint(equalTo: topBar.menuButton.trailingAnchor).isActive = true
+        spatialBadge.centerYAnchor.constraint(equalTo: badgeRow.centerYAnchor).isActive = true
+        spatialBadge.alpha = 0
+        spatialBadge.addTarget(self, action: #selector(spatialTapped), for: .touchUpInside)
         liveBadge.onChange = { [weak self] off in self?.currentPage?.setLiveOff(off) }
         // While scrubbing a video, everything but the scrubber hides.
         videoControls.onScrubbingChanged = { [weak self] _ in
@@ -192,7 +207,6 @@ final class ViewerViewController: UIViewController {
         }
         airPlayPhotos.attach(to: view)
         airPlayPhotos.onRouteChange = { [weak self] _ in self?.sendCurrentToAirPlay() }
-        airPlayButton.onAvailabilityChange = { [weak self] _ in self?.updateChrome() }
         topBar.backButton.addTarget(self, action: #selector(close), for: .touchUpInside)
         bottomBar.shareButton.addTarget(self, action: #selector(share), for: .touchUpInside)
         bottomBar.favoriteButton.addTarget(self, action: #selector(toggleFavorite), for: .touchUpInside)
@@ -328,9 +342,9 @@ final class ViewerViewController: UIViewController {
     private func setChromeAlpha(_ alpha: CGFloat) {
         let openness = infoOpenness
         topBar.alpha = alpha * (1 - openness)
-        let isLive = currentItem?.isLivePhoto == true
-        liveBadge.alpha = isLive ? alpha * (1 - openness) : 0
-        airPlayButton.alpha = airPlayButton.isAvailable ? alpha * (1 - openness) : 0
+        badgeRow.alpha = alpha * (1 - openness)
+        // The spatial badge stays up while its scene shows, when everything else is hidden.
+        spatialBadge.alpha = canShowSpatial ? (spatialOn ? 1 : alpha * (1 - openness)) : 0
         let isVideo = currentItem?.isVideo == true && currentPage?.video != nil
         let scrubbing = videoControls.isScrubbing
         filmstrip.alpha = scrubbing ? 0 : alpha * (1 - openness)
@@ -339,12 +353,91 @@ final class ViewerViewController: UIViewController {
         if scrubbing {
             topBar.alpha = 0
             bottomBar.alpha = 0
-            liveBadge.alpha = 0
-            airPlayButton.alpha = 0
+            badgeRow.alpha = 0
             return
         }
         bottomBar.alpha = alpha
     }
+
+    // MARK: Spatial scene
+
+    /// Photos only, and only in builds that carry the depth model.
+    private var canShowSpatial: Bool {
+        guard DepthEstimator.isAvailable, let item = currentItem else { return false }
+        return !item.isVideo
+    }
+
+    @objc private func spatialTapped() {
+        setSpatial(!spatialOn)
+    }
+
+    /// On: the controls step aside (the badge stays) and the current photo gets depth.
+    /// Off: the flat photo and the controls come back.
+    private func setSpatial(_ on: Bool, animated: Bool = true) {
+        guard on != spatialOn else { return }
+        if on {
+            guard canShowSpatial else { return }
+            if isSlideshowRunning { stopSlideshow() }
+            if infoStop != .hidden { setInfoStop(.hidden, animated: false) }
+            spatialOn = true
+            chromeHidden = true
+            UIView.animate(withDuration: 0.22) {
+                self.setChromeAlpha(0)
+                self.setNeedsStatusBarAppearanceUpdate()
+            }
+            setNeedsUpdateOfHomeIndicatorAutoHidden()
+            startSpatialOnCurrentPage()
+        } else {
+            spatialOn = false
+            spatialTask?.cancel()
+            spatialTask = nil
+            spatialItemID = nil
+            for case let page as ViewerPageCell in collectionView.visibleCells { page.stopSpatial(animated: animated) }
+            spatialBadge.set(.off, animated: animated)
+            chromeHidden = false
+            UIView.animate(withDuration: animated ? 0.22 : 0) {
+                self.setChromeAlpha(1)
+                self.backgroundView.backgroundColor = .systemBackground
+                self.setNeedsStatusBarAppearanceUpdate()
+            }
+            setNeedsUpdateOfHomeIndicatorAutoHidden()
+        }
+    }
+
+    /// Makes (or reuses) the scene for the page now in view; a video turns the mode off.
+    private func startSpatialOnCurrentPage() {
+        guard spatialOn else { return }
+        guard canShowSpatial, let page = currentPage, let item = currentItem else { return setSpatial(false) }
+        if page.spatialSceneView != nil {
+            spatialItemID = item.id
+            return spatialBadge.set(.on, animated: true)
+        }
+        if spatialTask != nil, spatialItemID == item.id { return }
+        spatialTask?.cancel()
+        spatialItemID = item.id
+        spatialBadge.set(.generating, animated: true)
+        spatialTask = Task { [weak self] in
+            do {
+                try await page.startSpatial()
+                guard let self, !Task.isCancelled, self.spatialItemID == item.id else { return }
+                self.spatialTask = nil
+                self.spatialBadge.set(.on, animated: true)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, !Task.isCancelled, self.spatialItemID == item.id else { return }
+                Log.ui.error("Spatial scene failed: \(error.localizedDescription, privacy: .public)")
+                self.setSpatial(false)
+                self.showError(error)
+            }
+        }
+    }
+
+    // Hooks for `-SpatialSelfTest`.
+    var spatialTestPage: ViewerPageCell? { currentPage }
+    var spatialTestBadge: SpatialSceneBadge { spatialBadge }
+    func spatialTestTap() { spatialTapped() }
+    var portraitTestBadge: PortraitBadgeButton { portraitBadge }
 
     private func toggleChrome() {
         chromeHidden.toggle()
@@ -369,7 +462,13 @@ final class ViewerViewController: UIViewController {
         bottomBar.setChangeable(!isShared(item))
         bottomBar.setInfoShown(infoStop != .hidden)
         topBar.menuButton.menu = moreMenu(for: item)
+        liveBadge.isHidden = !item.isLivePhoto
         liveBadge.set(off: LivePhotoSettings.isOff(item.id))
+        // Portrait photos on this iPhone can be seen without their background blur.
+        let isPortrait = !item.isVideo && item.localID.map { session.phoneImages.isPortrait(localID: $0) } == true
+        portraitBadge.isHidden = !isPortrait
+        if isPortrait { portraitBadge.set(off: PortraitSettings.isOff(item.id)) }
+        if spatialOn, !canShowSpatial { setSpatial(false) }
         setChromeAlpha(chromeHidden ? 0 : 1)
     }
 
@@ -544,6 +643,7 @@ final class ViewerViewController: UIViewController {
     /// Plays forward from the current photo, cross-fading every 3 seconds, with the controls hidden.
     private func startSlideshow() {
         guard !isSlideshowRunning, currentIndex < items.count - 1 else { return }
+        setSpatial(false, animated: false)
         if infoStop != .hidden { setInfoStop(.hidden, animated: false) }
         if !chromeHidden { toggleChrome() }
         UIApplication.shared.isIdleTimerDisabled = true
@@ -580,6 +680,9 @@ final class ViewerViewController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || presentingViewController == nil {
+            // The depth model and the scenes made here take memory the Library doesn't need.
+            SpatialSceneCache.removeAll()
+            Task { await DepthEstimator.shared.unload() }
             airPlayPhotos.stop()
             ExternalDisplay.shared.clear()
         }
@@ -587,12 +690,14 @@ final class ViewerViewController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        setSpatial(false, animated: false)
         if isSlideshowRunning { stopSlideshow() }
     }
 
     // MARK: Actions
 
     @objc private func close() {
+        setSpatial(false, animated: false)
         videoControlsSuppressed = true
         videoControls.alpha = 0
         dismiss(animated: true)
@@ -601,6 +706,7 @@ final class ViewerViewController: UIViewController {
     /// The Edit screen for the current photo or video.
     @objc private func openEditor() {
         guard let item = currentItem else { return }
+        setSpatial(false, animated: false)
         if isSlideshowRunning { stopSlideshow() }
         currentPage?.video?.pause()
         let model = EditorModel(item: item, session: session)
@@ -851,6 +957,7 @@ final class ViewerViewController: UIViewController {
     /// Opens the share screen; the photo shrinks into its carousel.
     @objc private func share() {
         guard let item = currentItem else { return }
+        setSpatial(false, animated: false)
         if isSlideshowRunning { stopSlideshow() }
         if infoStop != .hidden { setInfoStop(.hidden, animated: false) }
         let page = currentPage
@@ -887,7 +994,9 @@ final class ViewerViewController: UIViewController {
         UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
 
-    /// One-tap AirPlay: the current photo goes to the TV (videos play there from their page).
+    /// The TV follows the viewer. There's no button for it here: the TV is chosen with the
+    /// system's own controls (Screen Mirroring or AirPlay in Control Centre), and the current
+    /// photo then fills it; videos play there from their page.
     private func sendCurrentToAirPlay() {
         // A connected TV (Screen Mirroring / cable) shows the current photo or video full screen.
         if let item = currentItem {
@@ -954,6 +1063,7 @@ final class ViewerViewController: UIViewController {
             }
         }
         applyPanelPosition()
+        if spatialOn { startSpatialOnCurrentPage() }
         filmstrip.setCurrent(currentIndex, animated: true)
         if let item = currentItem, infoStop != .hidden {
             infoModel?.show(assetID: item.id, thumbnail: placeholder(item))
@@ -994,6 +1104,7 @@ final class ViewerViewController: UIViewController {
     private func setInfoStop(_ stop: InfoPanelGeometry.Stop, animated: Bool, velocity: CGFloat = 0) {
         videoControlsSuppressed = stop != .hidden
         if stop != .hidden {
+            setSpatial(false, animated: false)
             ensureInfoPanel()
             currentPage?.zoomView.resetZoom(animated: false)
             if chromeHidden {
@@ -1042,6 +1153,7 @@ final class ViewerViewController: UIViewController {
         switch gesture.state {
         case .began:
             if infoStop == .hidden && velocity.y > 0 {
+                setSpatial(false, animated: false)
                 verticalMode = .dismiss
                 videoControlsSuppressed = true
             } else {

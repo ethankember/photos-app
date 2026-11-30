@@ -6,11 +6,11 @@
 
 **A native iOS photo library for your own server: it looks, feels and moves like a first-class iOS app, with your pictures on hardware you own.**
 
-![Version](https://img.shields.io/badge/version-0.7.2-blue?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-0.8.6-blue?style=for-the-badge)
 ![Status](https://img.shields.io/badge/status-beta-orange?style=for-the-badge)
 ![Platform](https://img.shields.io/badge/iOS-18%2B%20·%20iOS%2026%20Liquid%20Glass-black?style=for-the-badge)
 ![Swift](https://img.shields.io/badge/Swift-6%20strict%20concurrency-F05138?style=for-the-badge&logo=swift&logoColor=white)
-![Server](https://img.shields.io/badge/server-Immich%203.4.1-4250AF?style=for-the-badge)
+![Server](https://img.shields.io/badge/server-Immich%203.4%2B-4250AF?style=for-the-badge)
 ![License](https://img.shields.io/badge/license-GPL--3.0-green?style=for-the-badge)
 
 </div>
@@ -51,6 +51,7 @@ Photos and personal details are blurred.
 | Editing, subject lift | Done | Photo and video editor (tested on a device), long-press subject lift and Live Text |
 | M6 Albums, People, sharing, search | Done | Shared albums, partner sharing, People and smart search (remote ML), Sync Albums |
 | M7 Free Up Space, polish | Done | Free Up Space, offline thumbnails and Keep Offline, log viewer, accessibility pass |
+| Spatial Scene, viewer badges | Done | Depth for any photo on the iPhone (tested on a device), Portrait / Portrait Off, TV through the system's controls |
 
 ## Features
 
@@ -63,10 +64,12 @@ Photos and personal details are blurred.
 **Viewer**
 - Zoom transition, paging, pinch and double-tap zoom, swipe down to close, inline info panel with map.
 - Full-resolution HDR originals on demand.
-- Video player with a scrubber and zoom.
+- Video player with a scrubber and zoom. With Auto-Play Motion on, videos start muted; tap the speaker to turn the sound on for the rest of that viewing.
 - Live Photos (press and hold), with LIVE / Off.
 - Long-press subject lift, Live Text and Look Up.
-- AirPlay for photos and videos, plus external displays.
+- On a TV: turn on Screen Mirroring or AirPlay with the iPhone's own controls and the TV shows the current photo or video full screen, without the app's buttons.
+- Portrait photos on the iPhone have a PORTRAIT badge: Portrait Off shows the photo without the background blur (a viewing choice; the library isn't changed).
+- **Spatial Scene:** a small button under ··· gives any photo depth. Tilt the iPhone and nearer things move against the background. The depth is worked out on the iPhone by a built-in model; nothing is uploaded and the photo isn't changed.
 - Share screen: carousel, options (location, format, all photo data) and extra actions.
 - Favourite, Hide (PIN-protected Locked Folder behind Face ID), Duplicate, Archive, Delete with Undo (from the iPhone and Cloud), Adjust Date & Location, Save to This iPhone.
 
@@ -110,6 +113,7 @@ Photos and personal details are blurred.
 - Signing out removes the account's data from the iPhone, including the Hidden PIN.
 - The developer receives no personal data, so on the app's side there is nothing for privacy laws such as the GDPR to cover. If you host the server for other people, you are responsible for their data on it.
 - The map in a photo's info panel uses iOS's built-in maps service.
+- Spatial Scene's depth model runs on the iPhone; the depth of a photo is kept in memory only and never stored or sent.
 
 ## Architecture
 
@@ -136,7 +140,7 @@ Photos and personal details are blurred.
 
 ## Recommended server setup
 
-- **[Immich](https://immich.app) v3.4.1** in Docker. A **Raspberry Pi 4 with 2 GB** works. The app keeps to 4 thumbnail requests and 2 uploads at a time.
+- **[Immich](https://immich.app) v3.4.1 or later 3.x** in Docker. A **Raspberry Pi 4 with 2 GB** works. The app keeps to 4 thumbnail requests and 2 uploads at a time.
 - **Storage:** an SSD over USB 3. Keep the Pi on Ethernet, with a DHCP reservation so its home address never changes.
 - **Away from home:** [Tailscale](https://tailscale.com) on the server and the phone. The app tries the home address first (1.5 s), then the Tailscale address.
 - **Reliability on small boards:**
@@ -171,7 +175,7 @@ With a free account the app must be re-signed every **7 days**: install the same
    cp Config/Local.xcconfig.template Config/Local.xcconfig   # set DEVELOPMENT_TEAM and your server addresses
    ```
 3. Connect the iPhone and find its UDID: `xcrun devicectl list devices`.
-4. Build and install a Release build:
+4. Build and install a Release build (this also downloads the 48 MB depth model for Spatial Scene, once, and checks it):
    ```sh
    Scripts/reinstall.sh <device-udid>
    ```
@@ -204,6 +208,12 @@ A free developer account (Personal Team) works. Free profiles last 7 days, so ru
 - **Storage:** limits for previews and downloaded originals.
 
 **Edit:** open a photo or video › the sliders button. Done saves; Cancel discards. To undo a saved edit later, open Edit › ··· › Revert to Original › Done.
+
+**Spatial Scene:** open a photo › tap the small hexagon button under ···, then tilt the iPhone. Tap it again to turn it off. It stays on as you swipe to other photos.
+
+**Portrait:** on a Portrait photo that's on the iPhone, tap PORTRAIT above the photo › Portrait Off to see it without the background blur.
+
+**On a TV:** turn on Screen Mirroring (or AirPlay) in Control Centre, then open a photo or video.
 
 **Free Up Space:** account picture › Free Up Space. Choose a date and what to keep, review, then remove. iOS asks before anything is deleted.
 
@@ -240,8 +250,10 @@ How the app protects your account and photos, how to report a problem, and the a
 ## Credits
 
 - **[Immich](https://github.com/immich-app/immich)**: the self-hosted server this app talks to. Its OpenAPI spec is included in `api/` under Immich's licence (AGPL-3.0). The official app was studied for behaviour only; no Immich code is used.
+- **[Depth Anything V2](https://github.com/DepthAnything/Depth-Anything-V2)** (Small, in [Core ML form](https://huggingface.co/apple/coreml-depth-anything-v2-small)): the depth model behind Spatial Scene, Apache-2.0. See [`docs/THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md).
 - This app is independent, uses its own icon, and is not affiliated with any platform vendor.
 - Built by one developer, with Claude (Anthropic) as a pair programmer.
+- Contributions: [@brandonegg](https://github.com/brandonegg) (the system tab bar, with Search as its own tab), and single sign-on from [@ethankember](https://github.com/ethankember)'s fork.
 
 ## License
 

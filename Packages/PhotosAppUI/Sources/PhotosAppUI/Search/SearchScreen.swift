@@ -3,13 +3,13 @@ import MediaCache
 import Persistence
 import SwiftUI
 
-/// Search: a large title, Recents (past searches,
-/// Recently Viewed, Recently Shared) with Clear, suggestion chips above a glass
-/// search field at the bottom, and ✕ to close. Results come from the metadata on
+/// Search, the tab bar's search tab: a large title, Recents (past searches,
+/// Recently Viewed, Recently Shared) with Clear, and suggestion chips; the system search
+/// field (in the tab bar on iOS 26, under the title before). Results come from the metadata on
 /// this phone at once (offline too), then from the server's smart search (by what's in the
 /// photo) and face recognition, when the server has machine learning.
 ///
-/// Filter chips above the field narrow it to the Library, Archive or Hidden album (which has to
+/// Filter chips under the title narrow it to the Library, Archive or Hidden album (which has to
 /// be unlocked), photos or videos, or one album, and choose what the text matches: everything,
 /// the file name, or text in the photo (the server's OCR). Tapping a face (People on Home, or
 /// people whose name matches what's typed) adds that person as a filter too. The people offered
@@ -31,7 +31,7 @@ struct SearchScreen: View {
     @State private var isLoadingMore = false
     /// Why the server couldn't search (offline, text recognition off, Hidden locked).
     @State private var serverMessage: String?
-    /// A short note above the chips (e.g. the Hidden album couldn't be unlocked).
+    /// A short note under the chips (e.g. the Hidden album couldn't be unlocked).
     @State private var notice: String?
     /// The people in the part of the library Look In is on.
     @State private var people: [CloudPerson] = []
@@ -40,6 +40,9 @@ struct SearchScreen: View {
     @State private var albums: [CloudAlbum]?
     @State private var serverItemsCache: [ServerItemsKey: [TimelineItem]] = [:]
     @State private var searchedKey: SearchKey?
+    /// The search whose results (and first page from the server) are all in: coming back to the
+    /// tab doesn't run it again, which would drop the pages already loaded.
+    @State private var completedKey: SearchKey?
     @State private var suggestions: [String] = []
     @State private var recentQueries = SearchHistory.queries
     @State private var viewed = SearchHistory.viewed
@@ -47,7 +50,8 @@ struct SearchScreen: View {
     @State private var path = NavigationPath()
     @State private var columns = 3
     @FocusState private var fieldFocused: Bool
-    @State private var keyboard = KeyboardObserver()
+    /// The bottom safe area (tab bar, or keyboard), cleared by the results grid.
+    @State private var safeBottom: CGFloat = 0
 
     private enum Route: Hashable {
         case viewed, shared
@@ -65,9 +69,6 @@ struct SearchScreen: View {
         var visibility: CloudVisibility
         var isVideo: Bool?
     }
-
-    /// Height of the chips, the field and the space around them, kept clear under the content.
-    private let barHeight: CGFloat = 36 + 8 + 50 + 8
 
     private var trimmedText: String { text.trimmingCharacters(in: .whitespaces) }
 
@@ -92,43 +93,37 @@ struct SearchScreen: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            GeometryReader { proxy in
-                let keyboardInset = max(keyboard.height - proxy.safeAreaInsets.bottom, 0)
-                // The content can't push the field down: it's capped to the space above the
-                // keyboard (Home scrolls), and the field is placed on its own just above the
-                // keyboard. Before, Home grew taller than that space (with People) and the
-                // bottom-aligned stack slid the field under the keyboard.
-                // A real container, not a Group: a Group applies the modifiers below to each
-                // branch, so the first letter (Home → results) rebuilt the field and dropped the keyboard.
-                ZStack(alignment: .top) {
-                    if showsResults {
-                        resultsView
-                    } else {
-                        home
-                    }
+            // A real container, not a Group: a Group applies the modifiers below to each
+            // branch, so the first letter (Home → results) would rebuild the field.
+            ZStack(alignment: .top) {
+                if showsResults {
+                    resultsView
+                } else {
+                    home
                 }
-                .padding(.bottom, keyboardInset)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .background { Color(.systemBackground).ignoresSafeArea() }
-                .overlay(alignment: .bottom) {
-                    bottomBar
-                        .padding(.bottom, keyboardInset)
-                }
-                .animation(.smooth(duration: keyboard.animationDuration), value: keyboard.height)
             }
-            .ignoresSafeArea(.keyboard)
-            .toolbar(.hidden, for: .navigationBar)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background { Color(.systemBackground).ignoresSafeArea() }
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
+            // The filters stay under the title, over Home and the results alike.
+            .safeAreaInset(edge: .top, spacing: 0) { filterArea }
+            .navigationTitle("Search")
+            .searchable(text: $text, placement: Self.fieldPlacement, prompt: Text(placeholder))
+            .searchFocused($fieldFocused)
+            .autocorrectionDisabled()
+            .onSubmit(of: .search) { recordQuery(text) }
             .navigationDestination(for: Route.self) { route in
                 let ids = route == .viewed ? viewed : shared
                 let byID = Dictionary(session.timeline.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 CollectionGridScreen(
                     title: route == .viewed ? String(localized: "Recently Viewed") : String(localized: "Recently Shared"),
-                    items: ids.compactMap { byID[$0] }.reversed(), session: session, bottomInset: 0
+                    items: ids.compactMap { byID[$0] }.reversed(), session: session
                 )
             }
         }
+        // Opening the tab starts typing (iOS 26 does it with the tab bar's field itself).
+        .onAppear { fieldFocused = true }
         .task {
-            fieldFocused = true
             let places = await session.topPlaces(limit: 2)
             let year = Calendar.current.component(.year, from: .now)
             suggestions = places.map { String(localized: "\($0)") } + [String(localized: "Videos in \(String(year))"), String(localized: "Favourites")]
@@ -147,6 +142,7 @@ struct SearchScreen: View {
                 results = []
                 serverResults = []
                 serverHasMore = false
+                completedKey = nil
                 filters.scope = .library
             }
         }
@@ -159,6 +155,9 @@ struct SearchScreen: View {
     // MARK: Searching
 
     private func runSearch(_ key: SearchKey) async {
+        // Back on the tab with nothing changed: what's listed (and loaded since) stays.
+        guard key != completedKey else { return }
+        completedKey = nil
         let trimmed = key.text.trimmingCharacters(in: .whitespaces)
         let filters = key.filters
         serverHasMore = false
@@ -196,7 +195,10 @@ struct SearchScreen: View {
         serverResults = []
         serverMessage = message
         searchedKey = key
-        guard !trimmed.isEmpty, message == nil else { return }
+        guard !trimmed.isEmpty, message == nil else {
+            completedKey = key
+            return
+        }
 
         // Then the server, once typing pauses: by meaning (needs its machine learning), by file
         // name (partners' and shared albums' items too), or by text in the photo (only there).
@@ -204,9 +206,13 @@ struct SearchScreen: View {
             if filters.field == .text {
                 serverMessage = String(localized: "Searching text in photos needs a connection to your server.")
             }
+            completedKey = key
             return
         }
-        if filters.field == .anything, SearchEngine.parse(trimmed).words.isEmpty { return }
+        if filters.field == .anything, SearchEngine.parse(trimmed).words.isEmpty {
+            completedKey = key
+            return
+        }
         try? await Task.sleep(for: .milliseconds(450))
         guard !Task.isCancelled else { return }
         isServerSearching = true
@@ -217,9 +223,12 @@ struct SearchScreen: View {
             serverResults = first.items
             serverPage = 1
             serverHasMore = first.hasMore
+            completedKey = key
         } catch {
+            guard !Task.isCancelled else { return }
+            completedKey = key
             // Smart search is optional (the server may have no machine learning); the others aren't.
-            guard !Task.isCancelled, filters.field == .text else { return }
+            guard filters.field == .text else { return }
             serverMessage = Self.message(for: error)
         }
     }
@@ -375,11 +384,6 @@ struct SearchScreen: View {
 
     private var homeContent: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Search")
-                .font(.system(size: 34, weight: .bold))
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .accessibilityAddTraits(.isHeader)
             if !people.isEmpty {
                 Text("People")
                     .font(.system(size: 22, weight: .bold))
@@ -457,7 +461,7 @@ struct SearchScreen: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.bottom, barHeight + 26)
+            .padding(.bottom, 20)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -551,7 +555,7 @@ struct SearchScreen: View {
                     snapshot: TimelineSnapshot(items: results, version: (searchedKey?.hashValue ?? 0) &+ serverResults.count, isLoaded: true),
                     // Hidden results open like the Hidden album's (Unhide rather than Hide).
                     session: session, mode: searchedKey?.filters.scope == .hidden ? .hidden : .library, columns: $columns,
-                    insets: UIEdgeInsets(top: 0, left: 0, bottom: barHeight + 32, right: 0),
+                    insets: UIEdgeInsets(top: 0, left: 0, bottom: safeBottom + 12, right: 0),
                     // Best matches first, so from the top; more pages load near the end.
                     opensAtTop: true,
                     resetKey: searchedKey.map { AnyHashable($0) },
@@ -595,8 +599,15 @@ struct SearchScreen: View {
         }
     }
 
-    private var bottomBar: some View {
+    /// In the tab bar on iOS 26; before, always under the title.
+    private static var fieldPlacement: SearchFieldPlacement {
+        if #available(iOS 26.0, *) { .automatic } else { .navigationBarDrawer(displayMode: .always) }
+    }
+
+    /// The chips, and under them a short note when there is one.
+    private var filterArea: some View {
         VStack(alignment: .leading, spacing: 8) {
+            filterBar
             if let notice {
                 Text(notice)
                     .font(.footnote.weight(.medium))
@@ -610,9 +621,8 @@ struct SearchScreen: View {
                         withAnimation { self.notice = nil }
                     }
             }
-            filterBar
-            searchField
         }
+        .padding(.vertical, 6)
         .animation(.smooth, value: notice)
     }
 
@@ -722,59 +732,6 @@ struct SearchScreen: View {
         .glassSurface(Capsule())
         .accessibilityLabel(Text(label))
         .accessibilityValue(Text(title))
-    }
-
-    private var searchField: some View {
-        GlassGroup(spacing: 10) {
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField(placeholder, text: $text)
-                        .focused($fieldFocused)
-                        .submitLabel(.search)
-                        .autocorrectionDisabled()
-                        .onSubmit { recordQuery(text) }
-                    if text.isEmpty {
-                        Button { fieldFocused = true } label: {
-                            Image(systemName: "mic")
-                                .foregroundStyle(.secondary)
-                        }
-                        .accessibilityLabel("Dictate")
-                    } else {
-                        Button { text = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.tertiary)
-                        }
-                        .accessibilityLabel("Clear Text")
-                    }
-                }
-                .font(.system(size: 17))
-                .padding(.horizontal, 16)
-                .frame(height: 50)
-                .glassSurface(Capsule())
-                Button(action: close) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 50, height: 50)
-                        // Without this the button's own frame is just the ✕ glyph (15 pt):
-                        // the whole glass circle is the tap target.
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .glassSurface(Circle())
-                .accessibilityLabel("Close Search")
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 8)
-    }
-
-    /// Puts the keyboard away and closes Search through the state that opened it.
-    private func close() {
-        fieldFocused = false
-        ui.showsSearch = false
     }
 }
 

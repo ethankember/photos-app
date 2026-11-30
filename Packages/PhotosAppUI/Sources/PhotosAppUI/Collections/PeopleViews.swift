@@ -74,7 +74,6 @@ struct PeopleRow: View {
 struct PeopleScreen: View {
     let session: LibrarySession
     let initial: [CloudPerson]?
-    let bottomInset: CGFloat
     /// The Library's people, and the Archive's when shown.
     @State private var people: [CloudPerson]?
     /// The Hidden album's, kept apart so they go the moment it locks.
@@ -124,7 +123,7 @@ struct PeopleScreen: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, bottomInset + 20)
+                .padding(.bottom, 20)
             } else if shown == nil, error == nil {
                 ProgressView().padding(.top, 80)
             } else {
@@ -242,7 +241,6 @@ struct PeopleScreen: View {
 struct PersonScreen: View {
     @State var person: CloudPerson
     let session: LibrarySession
-    let bottomInset: CGFloat
     @State private var items: [TimelineItem]?
     @State private var error: String?
     @State private var naming = false
@@ -268,7 +266,7 @@ struct PersonScreen: View {
     }
 
     var body: some View {
-        CollectionGridScreen(title: person.displayName, items: items ?? [], session: session, bottomInset: bottomInset,
+        CollectionGridScreen(title: person.displayName, items: items ?? [], session: session,
                              isLoading: items == nil && error == nil, emptyMessage: error)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

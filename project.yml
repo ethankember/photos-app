@@ -4,6 +4,9 @@ options:
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
+  # The depth model for Spatial Scene (48 MB, checked against known sums) is fetched before the
+  # project is generated, so a fresh clone builds with it. Offline, the app still builds without it.
+  preGenCommand: Scripts/fetch-depth-model.sh --optional
 configFiles:
   Debug: Config/Base.xcconfig
   Release: Config/Base.xcconfig
@@ -53,7 +56,7 @@ targets:
         PRODUCT_NAME: Photos
         # The app's Swift module must not be called "Photos": it would hide the system Photos framework (PhotoKit).
         PRODUCT_MODULE_NAME: PhotosApp
-        MARKETING_VERSION: "0.7.2"
+        MARKETING_VERSION: "0.8.6"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: NO
         # The app's own icon, drawn by Scripts/make-app-icon.swift.
