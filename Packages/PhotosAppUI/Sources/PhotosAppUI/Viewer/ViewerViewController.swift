@@ -73,6 +73,10 @@ final class ViewerViewController: UIViewController {
     /// Gap between pages while swiping (a generous one).
     private let pageGap: CGFloat = 30
     private var dragStartIndex = 0
+    /// The page last made current. Once a swipe has carried it off screen it's no longer among
+    /// the visible cells, so settling on the next page wouldn't stop it, and its video (with
+    /// sound) played on unseen until the cell was reused.
+    private weak var settledPage: ViewerPageCell?
     private let pageAnimator = ScrollAnimator()
     /// Release-to-nearest-page snap (1.8× quicker than UIKit's ~0.3 s scroll animation).
     private let snapDuration: CFTimeInterval = 0.17
@@ -293,6 +297,7 @@ final class ViewerViewController: UIViewController {
             // Back on screen (presented, or a dismissal that was cancelled).
             videoControlsSuppressed = infoStop != .hidden
             collectionView.isHidden = false
+            settledPage = currentPage
             currentPage?.didBecomeCurrent()
             updateVideoControls()
             sendCurrentToAirPlay()
@@ -1050,9 +1055,15 @@ final class ViewerViewController: UIViewController {
     }
 
     private func settleOnCurrentPage() {
-        for cell in collectionView.visibleCells {
+        let visible = collectionView.visibleCells
+        if let previous = settledPage, previous.item?.id != currentItem?.id, !visible.contains(where: { $0 === previous }) {
+            previous.didResignCurrent()
+            previous.zoomView.transform = .identity
+        }
+        for cell in visible {
             guard let page = cell as? ViewerPageCell else { continue }
             if page.item?.id == currentItem?.id {
+                settledPage = page
                 page.didBecomeCurrent()
                 updateVideoControls()
                 sendCurrentToAirPlay()

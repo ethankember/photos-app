@@ -40,6 +40,9 @@ final class VideoPlayback {
     private var loadTask: Task<Void, Never>?
     private var phoneRequest: PHImageRequestID?
     private var wantsPlay = false
+    /// Torn down with its page: a video PhotoKit hands over late (or a play that was waiting for
+    /// it) must not start a player nobody can see or stop.
+    private var isTornDown = false
 
     init() {
         player.allowsExternalPlayback = true
@@ -72,6 +75,8 @@ final class VideoPlayback {
     }
 
     func tearDown() {
+        isTornDown = true
+        wantsPlay = false
         loadTask?.cancel()
         if let phoneRequest { PHImageManager.default().cancelImageRequest(phoneRequest) }
         player.pause()
@@ -111,6 +116,7 @@ final class VideoPlayback {
     }
 
     private func use(_ item: AVPlayerItem) {
+        guard !isTornDown else { return }
         player.replaceCurrentItem(with: item)
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let ready = item.status == .readyToPlay
@@ -145,6 +151,7 @@ final class VideoPlayback {
     }
 
     func play() {
+        guard !isTornDown else { return }
         wantsPlay = true
         applyAudioSession()
         if isReady { player.play() }
