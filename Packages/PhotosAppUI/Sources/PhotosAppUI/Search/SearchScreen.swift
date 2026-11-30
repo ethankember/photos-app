@@ -136,19 +136,15 @@ struct SearchScreen: View {
         // Hidden locks when the app goes to the background: its results go with it.
         .onChange(of: session.hiddenVault.state) { _, state in
             guard state != .unlocked else { return }
-            serverItemsCache = serverItemsCache.filter { $0.key.visibility != .locked }
-            forgetHiddenPeople()
-            if filters.scope == .hidden {
-                results = []
-                serverResults = []
-                serverHasMore = false
-                completedKey = nil
-                filters.scope = .library
-            }
+            forgetHidden()
         }
-        // Like the Hidden album itself, leaving Search locks it again.
+        // Like the Hidden album itself, leaving Search locks it again. Search is a tab now and
+        // keeps its state while another tab shows, so its Hidden results go at once, not only
+        // when the lock is noticed.
         .onDisappear {
-            if filters.scope == .hidden { Task { await session.hiddenVault.lock() } }
+            guard filters.scope == .hidden else { return }
+            forgetHidden()
+            Task { await session.hiddenVault.lock() }
         }
     }
 
@@ -309,6 +305,19 @@ struct SearchScreen: View {
 
     /// Leaving Hidden (or it locking): its people go, and so does any filter on someone seen
     /// only there, so their name isn't left on a chip.
+    /// Drops everything shown or kept from the Hidden album, and looks in the Library again.
+    private func forgetHidden() {
+        serverItemsCache = serverItemsCache.filter { $0.key.visibility != .locked }
+        forgetHiddenPeople()
+        if filters.scope == .hidden {
+            results = []
+            serverResults = []
+            serverHasMore = false
+            completedKey = nil
+            filters.scope = .library
+        }
+    }
+
     private func forgetHiddenPeople() {
         guard let hidden = peopleByScope[.hidden] else { return }
         let elsewhere = Set(((peopleByScope[.library] ?? []) + (peopleByScope[.archive] ?? [])).map(\.id))
